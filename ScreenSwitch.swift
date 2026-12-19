@@ -19,7 +19,7 @@ struct Controls: View {
                 Text("屏幕切换").font(.system(size: 16, weight: .semibold))
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
-                Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                Button { model.message = nil; model.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .disabled(model.busy).help("刷新显示器")
             }
             if let main = layout.panels.first {
@@ -28,12 +28,27 @@ struct Controls: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(main.name).fontWeight(.medium).lineLimit(1)
                         Text(main.size).foregroundStyle(.secondary).font(.caption)
+                        if let detail = scaling(main) {
+                            Text(detail).foregroundStyle(.secondary).font(.caption)
+                        }
                     }
                     Spacer()
                     Text("主屏幕").font(.caption.weight(.medium)).foregroundStyle(.blue)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(.blue.opacity(0.10), in: Capsule())
                 }
                 Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("镜像分辨率").fontWeight(.medium)
+                    Picker("镜像分辨率", selection: $model.strategy) {
+                        ForEach(Strategy.allCases, id: \.self) { strategy in
+                            Text(strategy.title).tag(strategy)
+                        }
+                    }.labelsHidden().pickerStyle(.segmented).disabled(model.busy)
+                    Text(model.strategy == .automatic
+                         ? "下次开启镜像时，由 macOS 选择分辨率。"
+                         : "下次开启镜像时，尽量保留所选屏幕的当前分辨率。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 if layout.panels.count == 1 {
                     Text("连接另一台显示器后，即可选择镜像或扩展。").foregroundStyle(.secondary).padding(.vertical, 8)
                 } else if layout.panels.count > 4 {
@@ -56,6 +71,11 @@ struct Controls: View {
         .onAppear { model.refresh() }
     }
 
+    func scaling(_ panel: Panel) -> String? {
+        guard let r = panel.resolution, r.pixelsWide > r.width else { return nil }
+        return "HiDPI · 渲染 \(r.pixelsWide) × \(r.pixelsHigh)"
+    }
+
     var rows: some View {
         VStack(spacing: 12) {
             ForEach(Array(layout.panels.dropFirst())) { p in
@@ -64,6 +84,9 @@ struct Controls: View {
                         Text(p.name).fontWeight(.semibold).lineLimit(1)
                         Spacer()
                         Text(p.size).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let detail = scaling(p) {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
                         choice(p, mirror: true)

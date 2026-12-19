@@ -2,12 +2,54 @@ import AppKit
 
 typealias ID = CGDirectDisplayID
 
+enum Strategy: String, CaseIterable {
+    case main, secondary, automatic
+
+    var title: String {
+        switch self {
+        case .main: "优先主屏幕"
+        case .secondary: "优先副屏幕"
+        case .automatic: "系统自动"
+        }
+    }
+
+    func target(main: ID, secondary: ID) -> ID? {
+        switch self {
+        case .main: main
+        case .secondary: secondary
+        case .automatic: nil
+        }
+    }
+}
+
+struct Resolution: Equatable {
+    let width, height, pixelsWide, pixelsHigh: Int
+    init(_ mode: CGDisplayMode) {
+        width = mode.width
+        height = mode.height
+        pixelsWide = mode.pixelWidth
+        pixelsHigh = mode.pixelHeight
+    }
+}
+
+struct SavedScreen {
+    let mode: CGDisplayMode
+    let origin: CGPoint
+
+    init?(_ id: ID) {
+        guard let current = CGDisplayCopyDisplayMode(id) else { return nil }
+        mode = current
+        origin = CGDisplayBounds(id).origin
+    }
+}
+
 struct Panel: Identifiable, Equatable {
     let id: ID
     let name: String
     let source: ID
     let fixed: Bool
     let asleep: Bool
+    let resolution: Resolution?
     let size: String
 }
 
@@ -29,7 +71,8 @@ struct Layout: Equatable {
         return nil
     }
 
-    func configure(_ p: Panel, mirror: Bool, preview: Bool = false) throws {
+    func configure(_ p: Panel, mirror: Bool, modes: [ID: SavedScreen],
+                   preview: Bool = false) throws {
         if let reason = restriction(p) { throw Issue(reason) }
         let source = mirror ? main : kCGNullDirectDisplay
         if p.source == source { return }
@@ -39,10 +82,21 @@ struct Layout: Equatable {
         var ref: CGDisplayConfigRef?
         try check(CGBeginDisplayConfiguration(&ref))
         guard let ref else { throw Issue("无法创建显示配置。") }
-        let result = CGConfigureDisplayMirrorOfDisplay(ref, p.id, source)
-        if preview || result != .success {
+        do {
+            try check(CGConfigureDisplayMirrorOfDisplay(ref, p.id, source))
+            for id in [main, p.id] {
+                guard let saved = modes[id] else { continue }
+                try check(CGConfigureDisplayWithDisplayMode(ref, id, saved.mode, nil))
+                if !mirror && id == p.id {
+                    try check(CGConfigureDisplayOrigin(ref, id, Int32(saved.origin.x), Int32(saved.origin.y)))
+                }
+            }
+        } catch {
             try check(CGCancelDisplayConfiguration(ref))
-            try check(result)
+            throw error
+        }
+        if preview {
+            try check(CGCancelDisplayConfiguration(ref))
             return
         }
         try check(CGCompleteDisplayConfiguration(ref, .permanently))
@@ -54,6 +108,10 @@ final class Displays: NSObject, ObservableObject {
     @Published var layout = Layout(panels: [])
     @Published var message: String?
     @Published var busy = false
+    @Published var strategy = Strategy(rawValue: UserDefaults.standard.string(forKey: "strategy") ?? "") ?? .main {
+        didSet { UserDefaults.standard.set(strategy.rawValue, forKey: "strategy") }
+    }
+    private var saved = [ID: SavedScreen]()
     private var names = [ID:String]()
 
     override init() {
@@ -85,12 +143,26 @@ final class Displays: NSObject, ObservableObject {
             return Panel(id: id, name: duplicate ? "\(name) · \(id)" : name,
                          source: CGDisplayMirrorsDisplay(id), fixed: CGDisplayIsAlwaysInMirrorSet(id) != 0,
                          asleep: CGDisplayIsAsleep(id) != 0,
+                         resolution: CGDisplayCopyDisplayMode(id).map(Resolution.init),
                          size: bounds.width > 0 ? "\(Int(bounds.width)) × \(Int(bounds.height))" : "")
         })
     }
 
+    func update(_ current: Layout) {
+        if layout.main != current.main || Set(layout.panels.map(\.id)) != Set(current.panels.map(\.id)) {
+            saved.removeAll()
+        }
+        layout = current
+        if !busy {
+            for panel in current.panels.dropFirst() where panel.source != current.main {
+                saved[panel.id] = nil
+            }
+            if !current.panels.contains(where: { $0.source == current.main }) { saved.removeAll() }
+        }
+    }
+
     @objc func refresh() {
-        do { layout = try read(); if !busy { message = nil } }
+        do { update(try read()) }
         catch { layout = Layout(panels: []); message = error.localizedDescription }
     }
 
@@ -99,18 +171,49 @@ final class Displays: NSObject, ObservableObject {
         do {
             let current = try read()
             guard current == layout else {
-                layout = current
+                update(current)
                 throw Issue("显示配置已更新，请重新选择。")
             }
             busy = true
             message = nil
-            try current.configure(p, mirror: mirror)
+            let main = current.main
+            let otherMirrors = current.panels.contains { $0.id != p.id && $0.source == main }
+            var modes = [ID: SavedScreen]()
+            var next = saved
+            if mirror {
+                if !otherMirrors { next[main] = SavedScreen(main) }
+                if p.source == 0 { next[p.id] = SavedScreen(p.id) }
+                if let target = strategy.target(main: main, secondary: p.id) {
+                    guard let preferred = SavedScreen(target) else {
+                        throw Issue("无法读取首选屏幕的显示模式，请选择系统自动。")
+                    }
+                    modes[target] = preferred
+                }
+            } else if p.source == main {
+                modes[p.id] = saved[p.id]
+                if !otherMirrors { modes[main] = saved[main] }
+            }
+            do {
+                try current.configure(p, mirror: mirror, modes: modes)
+            } catch {
+                guard !mirror && !modes.isEmpty else { throw error }
+                try current.configure(p, mirror: false, modes: [:])
+                message = "无法恢复原显示配置，已请求系统自动扩展。"
+            }
+            saved = next
+            let requested = modes
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [self] in
                 busy = false
                 refresh()
                 guard let panel = layout.panels.first(where: { $0.id == p.id }) else { return }
-                if layout.main != current.main || panel.source != (mirror ? current.main : 0) {
+                if layout.main != main || panel.source != (mirror ? main : 0) {
                     message = "当前配置与选择不一致，请检查系统显示器设置。"
+                } else if requested.contains(where: { id, screen in
+                    let actual = layout.panels.first { $0.id == id }?.resolution
+                    return actual != Resolution(screen.mode) ||
+                        (!mirror && CGDisplayBounds(id).origin != screen.origin)
+                }) {
+                    message = mirror ? "已镜像，macOS 调整了首选屏幕的分辨率。" : "已扩展，macOS 调整了原分辨率或排列位置。"
                 }
             }
         } catch {
