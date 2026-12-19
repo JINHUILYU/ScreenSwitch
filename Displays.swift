@@ -111,6 +111,9 @@ final class Displays: NSObject, ObservableObject {
     @Published var strategy = Strategy(rawValue: UserDefaults.standard.string(forKey: "strategy") ?? "") ?? .main {
         didSet { UserDefaults.standard.set(strategy.rawValue, forKey: "strategy") }
     }
+    let lighting = Lighting()
+    @Published var disconnect: Panel?
+    @Published var offline = [ID]()
     private var saved = [ID: SavedScreen]()
     private var names = [ID:String]()
 
@@ -137,7 +140,7 @@ final class Displays: NSObject, ObservableObject {
             }
         }
         return Layout(panels: ids.map { id in
-            let name = names[id] ?? (CGDisplayIsBuiltin(id) != 0 ? "内建显示器" : "显示器 \(id)")
+            let name = names[id] ?? Hardware.name(id) ?? (CGDisplayIsBuiltin(id) != 0 ? "内建显示器" : "显示器 \(id)")
             let duplicate = ids.contains { $0 != id && names[$0] == name }
             let bounds = CGDisplayBounds(id)
             return Panel(id: id, name: duplicate ? "\(name) · \(id)" : name,
@@ -153,6 +156,11 @@ final class Displays: NSObject, ObservableObject {
             saved.removeAll()
         }
         layout = current
+        offline = Hardware.connected().filter {
+            $0 != 0 && CGDisplayIsBuiltin($0) == 0 && CGDisplayIsOnline($0) == 0 &&
+            !current.panels.map(\.id).contains($0)
+        }
+        lighting.reload(current)
         if !busy {
             for panel in current.panels.dropFirst() where panel.source != current.main {
                 saved[panel.id] = nil
@@ -164,6 +172,30 @@ final class Displays: NSObject, ObservableObject {
     @objc func refresh() {
         do { update(try read()) }
         catch { layout = Layout(panels: []); message = error.localizedDescription }
+    }
+
+    func toggle(_ id: ID, on: Bool) {
+        guard !busy else { return }
+        do {
+            let current = try read()
+            guard layout == current, on ? offline.contains(id) : current.panels.contains(where: { $0.id == id }) else {
+                update(current)
+                throw Issue("显示器已变更，请重新选择。")
+            }
+            busy = true
+            message = nil
+            try Hardware.connection(id, on: on, layout: current)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+                busy = false
+                refresh()
+                if (CGDisplayIsOnline(id) != 0) != on {
+                    message = "系统尚未完成切换，请刷新或重新连接视频线。"
+                }
+            }
+        } catch {
+            busy = false
+            message = error.localizedDescription
+        }
     }
 
     func select(_ p: Panel, mirror: Bool) {
