@@ -135,9 +135,70 @@ extension Hardware {
     }
 }
 
+// One worker per display. While a transfer is in flight only the newest target matters.
+@MainActor
+final class BrightnessChannel {
+    private let maximum: UInt16
+    private let write: (UInt16) async -> Bool
+    private let read: () async -> Hardware.Level?
+    private let report: (Hardware.Level?, Bool) -> Void
+    private var target: UInt16
+    private var lastSent: UInt16?
+    private var revision = 0
+    private var worker: Task<Void, Never>?
+
+    init(initial: Hardware.Level, write: @escaping (UInt16) async -> Bool,
+         read: @escaping () async -> Hardware.Level?,
+         report: @escaping (Hardware.Level?, Bool) -> Void) {
+        maximum = initial.maximum
+        target = initial.value
+        lastSent = initial.value
+        self.write = write
+        self.read = read
+        self.report = report
+    }
+
+    var active: Bool { worker != nil }
+    func cancel() { worker?.cancel() }
+
+    func request(_ percent: Double) {
+        let value = UInt16((min(100, max(0, percent)) * Double(maximum) / 100).rounded())
+        if target == value && active { return }
+        target = value
+        revision += 1
+        if !active { worker = Task { await self.run() } }
+    }
+
+    private func run() async {
+        defer { worker = nil }
+        while !Task.isCancelled {
+            let value = target
+            let version = revision
+            if value != lastSent {
+                lastSent = await write(value) ? value : nil
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            if version != revision { continue }
+            // A new drag during settling supersedes this readback.
+            for _ in 0..<5 where revision == version && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            if version != revision { continue }
+            let actual = await read()
+            guard !Task.isCancelled else { return }
+            lastSent = actual?.value
+            if version != revision { continue }
+            report(actual, actual?.value == value)
+            return
+        }
+    }
+}
+
 @MainActor
 final class Lighting: ObservableObject {
-    @Published var drag = [ID:Double]()
+    private var channels = [ID: BrightnessChannel]()
     @Published var levels = [ID: Double]()
     @Published var dimming = [ID: Double]()
     @Published var pending = Set<ID>()
@@ -153,59 +214,78 @@ final class Lighting: ObservableObject {
             windows.removeAll()
             dimming.removeAll()
             levels.removeAll()
-            drag.removeAll()
+            channels.values.forEach { $0.cancel() }
+            channels.removeAll()
             previous = layout
         }
         generation += 1
         let token = generation
-        pending = Set(layout.panels.filter { !$0.asleep }.map(\.id))
+        pending = Set(layout.panels.filter { !$0.asleep && channels[$0.id]?.active != true }.map(\.id))
         for id in pending {
             queue.async { [weak self] in
+                let key = Hardware.key(id)
                 let level = Hardware.service(id).flatMap(Hardware.brightness)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, token == self.generation else { return }
-                    self.levels[id] = level?.percent
                     self.pending.remove(id)
+                    guard self.channels[id]?.active != true else { return }
+                    self.levels[id] = level?.percent
+                    self.channels[id] = level.map { self.channel(id, key: key, initial: $0) }
                 }
             }
         }
+    }
+
+    private func channel(_ id: ID, key: String, initial: Hardware.Level) -> BrightnessChannel {
+        let queue = self.queue
+        return BrightnessChannel(initial: initial, write: { raw in
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard Hardware.key(id) == key, let service = Hardware.service(id) else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    continuation.resume(returning: Hardware.send(service, raw))
+                }
+            }
+        }, read: {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    continuation.resume(returning: Hardware.key(id) == key
+                        ? Hardware.service(id).flatMap(Hardware.brightness) : nil)
+                }
+            }
+        }, report: { [weak self] actual, matched in
+            guard let self else { return }
+            if let actual { self.levels[id] = actual.percent }
+            if !matched { self.failure = "未能确认目标亮度，请检查显示器的 DDC/CI 设置并刷新。" }
+        })
     }
 
     func set(_ id: ID, percent: Double) {
-        guard levels[id] != nil, !pending.contains(id) else { return }
-        let token = generation
-        let key = Hardware.key(id)
-        pending.insert(id)
-        failure = nil
-        queue.async { [weak self] in
-            var result: Hardware.Level?
-            if let service = Hardware.service(id), let current = Hardware.brightness(service),
-               Hardware.key(id) == key, CGDisplayIsOnline(id) != 0 {
-                let raw = UInt16((min(100, max(0, percent)) * Double(current.maximum) / 100).rounded())
-                if Hardware.send(service, raw) {
-                    Thread.sleep(forTimeInterval: 0.12)
-                    result = Hardware.brightness(service)
-                }
-            }
-            let actual = result?.percent
-            DispatchQueue.main.async { [weak self] in
-                guard let self, token == self.generation else { return }
-                self.pending.remove(id)
-                self.levels[id] = actual
-                if actual == nil || abs((actual ?? 0) - percent) > 1 {
-                    self.failure = "未能确认目标亮度，请检查显示器的 DDC/CI 设置并刷新。"
-                }
-            }
-        }
+        guard let channel = channels[id] else { return }
+        if failure != nil { failure = nil }
+        levels[id] = percent
+        channel.request(percent)
     }
 
     func dim(_ id: ID, to percent: Double) {
+        if percent >= 100 {
+            windows.removeValue(forKey: id)?.orderOut(nil)
+            dimming[id] = 100
+            return
+        }
+        let alpha = min(0.85, max(0, 1 - percent / 100))
+        if let window = windows[id] {
+            window.alphaValue = alpha
+            dimming[id] = percent
+            return
+        }
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
         }) else { return }
         dimming[id] = percent
-        if percent >= 100 { windows.removeValue(forKey: id)?.orderOut(nil); return }
-        let window = windows[id] ?? NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.setFrame(screen.frame, display: false)
         window.backgroundColor = .black
         window.isOpaque = false
@@ -213,7 +293,7 @@ final class Lighting: ObservableObject {
         window.hasShadow = false
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        window.alphaValue = min(0.85, max(0, 1 - percent / 100))
+        window.alphaValue = alpha
         window.orderFrontRegardless()
         windows[id] = window
     }

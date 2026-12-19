@@ -1,6 +1,41 @@
 import AppKit
 @main struct Test {
-    @MainActor static func main() throws {
+    @MainActor static func testSlider() async throws {
+        var writes = [UInt16]()
+        var reports = [Double]()
+        var reads = 0
+        let channel = BrightnessChannel(initial: .init(value: 10, maximum: 200), write: { raw in
+            writes.append(raw)
+            try? await Task.sleep(nanoseconds: 8_000_000)
+            return true
+        }, read: {
+            reads += 1
+            let value = writes.last!
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            return .init(value: value, maximum: 200)
+        }, report: { result, matched in
+            precondition(matched)
+            reports.append(result!.percent)
+        })
+        for i in 1...160 {
+            channel.request(Double(i) / 2)
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        for _ in 0..<200 where reads == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        precondition(reads == 1 && writes.last == 160 && writes.count < 80)
+        // Change direction while the old result is still in flight.
+        channel.request(23)
+        for _ in 0..<200 where channel.active { try await Task.sleep(nanoseconds: 5_000_000) }
+        precondition(!channel.active && writes.last == 46 && reports == [23])
+        print("Slider: 161 requests, \(writes.count) writes, stale read ignored, final 23%")
+        channel.request(99)
+        channel.cancel()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        precondition(writes.last == 46)
+    }
+
+    @MainActor static func main() async throws {
+        try await testSlider()
         _ = NSApplication.shared
         precondition(Hardware.packet(nil) == [0x82, 1, 0x10, 0xac])
         precondition(Hardware.packet(50) == [0x84, 3, 0x10, 0, 50, 0x9a])

@@ -80,6 +80,8 @@ struct Controls: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Displays-Settings.extension")!)
                 }
                 Spacer()
+                ResetDimming(lighting: model.lighting)
+                Spacer()
                 Button("退出") { NSApp.terminate(nil) }
             }.foregroundStyle(.secondary)
         }
@@ -150,7 +152,7 @@ struct Controls: View {
     }
 }
 
-struct LightingStatus: View {
+struct ResetDimming: View {
     @ObservedObject var lighting: Lighting
     var body: some View {
         if lighting.dimming.values.contains(where: { $0 < 100 }) {
@@ -158,6 +160,12 @@ struct LightingStatus: View {
                 for id in Array(lighting.dimming.keys) { lighting.dim(id, to: 100) }
             }.foregroundStyle(.blue)
         }
+    }
+}
+
+struct LightingStatus: View {
+    @ObservedObject var lighting: Lighting
+    var body: some View {
         if let failure = lighting.failure {
             Text(failure).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
@@ -175,7 +183,7 @@ struct LightRow: View {
         let shared = layout.panels.contains { $0.source == source }
         let level = lighting.levels[id]
         let loading = lighting.pending.contains(id)
-        let current = lighting.drag[id] ?? level ?? lighting.dimming[source] ?? 100
+        let current = level ?? lighting.dimming[source] ?? 100
         let title = level != nil ? "硬件亮度" : (shared ? "镜像组调暗" : "软件调暗")
         if panel.asleep {
             Text("显示器休眠中").font(.caption)
@@ -191,14 +199,11 @@ struct LightRow: View {
                     Image(systemName: "sun.max.fill").foregroundStyle(.orange)
                     Text(title).font(.caption)
                     Slider(value: Binding(get: { current }, set: { value in
-                        if level != nil { lighting.drag[id] = value.rounded() } else { lighting.dim(source, to: value.rounded()) }
-                    }), in: (level == nil ? 15.0 : 0.0)...100) { editing in
-                        if !editing, let value = lighting.drag[id] {
-                            lighting.drag[id] = nil
-                            lighting.set(id, percent: value)
-                        }
-                    }.controlSize(.small).disabled(loading).accessibilityLabel(title)
-                    Text("\(Int(current))%").monospacedDigit().font(.caption).frame(width: 38, alignment: .trailing)
+                        if level != nil { lighting.set(id, percent: value) }
+                        else { lighting.dim(source, to: value) }
+                    }), in: (level == nil ? 15.0 : 0.0)...100)
+                    .controlSize(.small).accessibilityLabel(title)
+                    Text("\(Int(current.rounded()))%").monospacedDigit().font(.caption).frame(width: 38, alignment: .trailing)
                 }
                 if level == nil {
                     Text(shared ? "未读到硬件亮度。调暗会影响整组屏幕，100% 取消调暗。" : "仅调整画面明暗，100% 取消调暗。")
