@@ -15,9 +15,27 @@ enum Hardware {
         info?(id)?.takeRetainedValue() as NSDictionary?
     }
 
+    static func nonempty(_ value: String?) -> String? {
+        guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
+
     static func name(_ id: ID) -> String? {
-        let names = details(id)?["DisplayProductName"] as? [String:String]
-        return names?["zh_CN"] ?? names?["en_US"] ?? names?.values.first
+        guard let info = details(id) else { return nil }
+        if let names = info["DisplayProductName"] as? [String:String],
+           let name = nonempty(names["zh_CN"]) ?? nonempty(names["en_US"]) ?? names.values.compactMap(nonempty).first {
+            return name
+        }
+        // CoreDisplay can return empty names while the framebuffer still has the monitor model.
+        guard let path = info["IODisplayLocation"] as? String else { return nil }
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, path)
+        guard entry != 0 else { return nil }
+        defer { IOObjectRelease(entry) }
+        guard let attributes = IORegistryEntryCreateCFProperty(entry, "DisplayAttributes" as CFString, nil, 0)?
+                .takeRetainedValue() as? [String:Any],
+              let product = attributes["ProductAttributes"] as? [String:Any] else { return nil }
+        return nonempty(product["ProductName"] as? String)
     }
 
     private static let create = symbol("IOAVServiceCreateWithService",

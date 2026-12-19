@@ -64,9 +64,12 @@ struct Controls: View {
             ForEach(model.offline, id: \.self) { id in
                 HStack {
                     Image(systemName: "power").foregroundStyle(.secondary)
-                    Text(Hardware.name(id) ?? "显示器 \(id)").lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.offlineName(id)).fontWeight(.medium).lineLimit(2)
+                        Text("已断开").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Button("启用显示器") { model.toggle(id, on: true) }
+                    Button("启用显示器") { model.toggle(id, on: true) }.fixedSize()
                         .foregroundStyle(.blue).disabled(model.busy)
                 }.padding(10).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
             }

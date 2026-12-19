@@ -115,7 +115,14 @@ final class Displays: NSObject, ObservableObject {
     @Published var disconnect: Panel?
     @Published var offline = [ID]()
     private var saved = [ID: SavedScreen]()
-    private var names = [ID:String]()
+    private var names = [String:String]()
+
+    func offlineName(_ id: ID) -> String {
+        let name = names[Hardware.key(id)] ?? "显示器 \(id)"
+        let duplicate = layout.panels.contains { names[Hardware.key($0.id)] == name } ||
+            offline.contains { $0 != id && names[Hardware.key($0)] == name }
+        return duplicate ? "\(name) · \(id)" : name
+    }
 
     override init() {
         super.init()
@@ -133,15 +140,21 @@ final class Displays: NSObject, ObservableObject {
         let main = CGMainDisplayID()
         guard let index = ids.firstIndex(of: main) else { throw Issue("主屏幕已变更，请刷新。") }
         ids.swapAt(0, index)
-        names = names.filter { ids.contains($0.key) }
+        var activeNames = [ID:String]()
         for screen in NSScreen.screens {
             if let n = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-                names[n.uint32Value] = screen.localizedName
+                activeNames[n.uint32Value] = Hardware.nonempty(screen.localizedName)
+            }
+        }
+        for id in Set(ids + Hardware.connected()) {
+            let key = Hardware.key(id)
+            if let name = activeNames[id] ?? Hardware.name(id) {
+                names[key] = name
             }
         }
         return Layout(panels: ids.map { id in
-            let name = names[id] ?? Hardware.name(id) ?? (CGDisplayIsBuiltin(id) != 0 ? "内建显示器" : "显示器 \(id)")
-            let duplicate = ids.contains { $0 != id && names[$0] == name }
+            let name = names[Hardware.key(id)] ?? (CGDisplayIsBuiltin(id) != 0 ? "内建显示器" : "显示器 \(id)")
+            let duplicate = ids.contains { $0 != id && names[Hardware.key($0)] == name }
             let bounds = CGDisplayBounds(id)
             return Panel(id: id, name: duplicate ? "\(name) · \(id)" : name,
                          source: CGDisplayMirrorsDisplay(id), fixed: CGDisplayIsAlwaysInMirrorSet(id) != 0,

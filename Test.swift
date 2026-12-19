@@ -43,7 +43,16 @@ import AppKit
         precondition(Hardware.parse(reply)?.percent == 14)
         reply[9] = 15
         precondition(Hardware.parse(reply) == nil && Hardware.parse([]) == nil)
+        precondition(Hardware.nonempty("  \n") == nil)
+        precondition(Hardware.nonempty("  Display  ") == "Display")
         let d = Displays()
+        for id in d.offline {
+            let label = d.offlineName(id)
+            precondition(!label.isEmpty)
+            d.refresh()
+            precondition(d.offlineName(id) == label)
+            print("Offline:", label)
+        }
         let state = try d.read()
         print(state)
         guard let main = state.panels.first else { fatalError() }
