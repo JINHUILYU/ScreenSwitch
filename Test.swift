@@ -45,6 +45,15 @@ import AppKit
         precondition(Hardware.parse(reply) == nil && Hardware.parse([]) == nil)
         precondition(Hardware.nonempty("  \n") == nil)
         precondition(Hardware.nonempty("  Display  ") == "Display")
+        precondition(Updater.isNewer(remote: "v1.3.0", than: "1.2.1"))
+        precondition(Updater.isNewer(remote: "1.10.0", than: "1.3.9"))
+        precondition(!Updater.isNewer(remote: "v1.3.0", than: "1.3.0"))
+        precondition(!Updater.isNewer(remote: "1.2.2", than: "1.3.0"))
+        let sampleSums = """
+        0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  ScreenSwitch-v1.3.0-macOS-universal.zip
+        """
+        precondition(Updater.parseSHA256(from: sampleSums, fileName: "ScreenSwitch-v1.3.0-macOS-universal.zip") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        precondition(Updater.parseSHA256(from: sampleSums, fileName: "Other.zip") == nil)
         let d = Displays()
         for id in d.offline {
             let label = d.offlineName(id)

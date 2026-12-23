@@ -2,17 +2,18 @@
 
 在 macOS 菜单栏中为每块副屏选择「镜像主屏幕」或「扩展桌面」。连接投影仪时，可以优先保留主屏幕的分辨率，也可以优先适配投影仪。
 
-[下载 v1.2.1](https://github.com/JINHUILYU/ScreenSwitch/releases/tag/v1.2.1) · macOS 13 及以上 · Apple 芯片与 Intel 通用版
+[下载 v1.3.0](https://github.com/JINHUILYU/ScreenSwitch/releases/tag/v1.3.0) · macOS 13 及以上 · Apple 芯片与 Intel 通用版
 
 ![菜单栏面板显示主屏硬件亮度、镜像组调暗滑块和副屏断开按钮](docs/menu.png)
 
 ## 安装
 
-1. 从发布页下载 `ScreenSwitch-v1.2.1-macOS-universal.zip` 和 `SHA256SUMS.txt`，放在同一目录下。
+1. 从发布页下载 `ScreenSwitch-v1.3.0-macOS-universal.zip` 和 `SHA256SUMS.txt`，放在同一目录下。
 2. 在该目录打开终端，运行 `shasum -a 256 -c SHA256SUMS.txt`。确认压缩包的校验结果为 `OK`。
 3. 解压后，将「屏幕切换」拖入「应用程序」并打开。点击菜单栏的双矩形图标即可查看显示器。
+4. 自 v1.3.0 起，应用会在后台自动检测 GitHub 新版本发布（也可点击面板底部的「检查更新」），检测到更新后可在菜单栏面板内一键下载、自动校验 SHA-256 并原地升级重启。
 
-v1.2.1 使用本地临时签名（ad hoc），未经 Developer ID 签名和 Apple 公证。若 macOS 阻止首次打开，请先确认下载来源和校验结果，再到「系统设置」→「隐私与安全性」中决定是否允许打开。
+v1.3.0 使用本地临时签名（ad hoc），未经 Developer ID 签名和 Apple 公证。若 macOS 阻止首次打开，请先确认下载来源和校验结果，再到「系统设置」→「隐私与安全性」中决定是否允许打开。
 
 ## 镜像与扩展
 
@@ -54,7 +55,7 @@ open "build/屏幕切换.app"
 
 ```bash
 mkdir -p build
-swiftc Displays.swift Hardware.swift Test.swift -o build/Test
+swiftc Displays.swift Hardware.swift Updater.swift Test.swift -o build/Test
 ./build/Test
 ```
 

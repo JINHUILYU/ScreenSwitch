@@ -3,25 +3,29 @@ import SwiftUI
 @main
 struct ScreenSwitch: App {
     @StateObject private var displays = Displays()
+    @StateObject private var updater = Updater()
     var body: some Scene {
         MenuBarExtra("屏幕切换", systemImage: "rectangle.on.rectangle") {
-            Controls(model: displays)
+            Controls(model: displays, updater: updater)
         }.menuBarExtraStyle(.window)
     }
 }
 
 struct Controls: View {
     @ObservedObject var model: Displays
+    @ObservedObject var updater: Updater
     var layout: Layout { model.layout }
     var body: some View {
         VStack(spacing: 14) {
-            HStack {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("屏幕切换").font(.system(size: 16, weight: .semibold))
+                Text("v\(updater.currentVersion)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
                 Button { model.message = nil; model.lighting.failure = nil; model.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .disabled(model.busy).help("刷新显示器")
             }
+            UpdateBanner(updater: updater)
             if let main = layout.panels.first {
                 HStack(spacing: 10) {
                     Image(systemName: "display").font(.title2).foregroundStyle(.blue)
@@ -84,18 +88,30 @@ struct Controls: View {
                 }
                 Spacer()
                 ResetDimming(lighting: model.lighting)
+                if lightingHasActiveDimming { Spacer() }
+                Button("检查更新") { updater.check(manual: true) }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
             }.foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 370).buttonStyle(.plain)
-        .onAppear { model.refresh() }
+        .onAppear {
+            updater.onBeforeTerminate = {
+                for id in Array(model.lighting.dimming.keys) { model.lighting.dim(id, to: 100) }
+            }
+            model.refresh()
+            updater.checkIfNeeded()
+        }
         .alert("断开显示器？", isPresented: Binding(get: { model.disconnect != nil }, set: { if !$0 { model.disconnect = nil } }), presenting: model.disconnect) { panel in
             Button("取消", role: .cancel) {}
             Button("断开", role: .destructive) { model.toggle(panel.id, on: false) }
         } message: { panel in
             Text("macOS 将停止向 \(panel.name) 输出画面，窗口可能移动。可在此面板重新启用。")
         }
+    }
+
+    var lightingHasActiveDimming: Bool {
+        model.lighting.dimming.values.contains { $0 < 100 }
     }
 
     func disconnectButton(_ panel: Panel) -> some View {
@@ -213,6 +229,117 @@ struct LightRow: View {
                         .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+}
+
+struct UpdateBanner: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        switch updater.phase {
+        case .idle:
+            EmptyView()
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在检查 GitHub 新版本…").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+        case .upToDate:
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("当前已是最新版本（v\(updater.currentVersion)）").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+        case let .available(rel):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
+                    Text("发现新版本 \(rel.tag)").font(.caption.weight(.semibold))
+                    Spacer()
+                    if !rel.notes.isEmpty {
+                        Button(updater.expandNotes ? "收起说明" : "更新说明") {
+                            updater.expandNotes.toggle()
+                        }.font(.caption2).foregroundStyle(.blue)
+                    }
+                    Button("跳过") { updater.dismiss(skipVersion: true) }
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Button { updater.dismiss() } label: {
+                        Image(systemName: "xmark").font(.caption2)
+                    }.foregroundStyle(.secondary).help("暂不提醒")
+                }
+                if updater.expandNotes, !rel.notes.isEmpty {
+                    ScrollView {
+                        Text(rel.notes)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }.frame(maxHeight: 96)
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        updater.startUpdate(rel)
+                    } label: {
+                        Text(rel.zipURL != nil ? "立即下载并更新" : "前往发布页下载")
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(.white)
+                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    Button {
+                        NSWorkspace.shared.open(rel.pageURL)
+                    } label: {
+                        Text("发布页…")
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+            }
+            .padding(10)
+            .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        case let .downloading(rel, progress):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(progress != nil ? "正在下载 \(rel.tag)（\(Int((progress! * 100).rounded()))%）…" : "正在连接下载 \(rel.tag)…")
+                        .font(.caption)
+                    Spacer()
+                    Button("取消") { updater.cancelDownload() }
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                if let p = progress {
+                    ProgressView(value: p).progressViewStyle(.linear)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .padding(10)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        case let .installing(rel):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在校验并安装 \(rel.tag)，即将自动重启…").font(.caption)
+                Spacer()
+            }
+            .padding(10)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        case let .failed(msg, url):
+            VStack(alignment: .leading, spacing: 6) {
+                Text(msg).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button("打开发布页…") { NSWorkspace.shared.open(url) }
+                        .font(.caption2).foregroundStyle(.blue)
+                    Button("关闭") { updater.dismiss() }
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
+            .padding(10)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 }
